@@ -1,0 +1,282 @@
+<!doctype html>
+<html lang="pl">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="description" content="Wyniki i metryki treningów modeli uczenia maszynowego">
+    <title>ML Training Tracker</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}">
+    <script defer src="https://unpkg.com/vue@3.5.13/dist/vue.global.prod.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
+    <script defer src="{{ url_for('static', filename='app.js') }}"></script>
+</head>
+<body>
+{% raw %}
+<div id="app" v-cloak>
+    <header class="topbar">
+        <a class="brand" href="#main" aria-label="ML Training Tracker — strona główna">
+            <span class="brand-mark" aria-hidden="true">M</span>
+            <span>ML Training Tracker</span>
+        </a>
+        <nav class="top-actions screen-only" aria-label="Narzędzia">
+            <button class="button button-quiet" type="button" @click="printView">Drukuj</button>
+            <button class="button button-primary" type="button" @click="openAdmin">
+                {{ token ? 'Panel administratora' : 'Zaloguj' }}
+            </button>
+        </nav>
+    </header>
+
+    <main id="main" class="page">
+        <section class="intro">
+            <div>
+                <p class="eyebrow">Monitoring eksperymentów</p>
+                <h1>Wyniki treningów w jednym miejscu</h1>
+                <p class="intro-copy">Porównuj przebiegi accuracy, zawężaj zakres czasu i przechodź między tabelą a wykresem.</p>
+            </div>
+            <dl class="summary" aria-label="Podsumowanie danych">
+                <div>
+                    <dt>Serie</dt>
+                    <dd>{{ series.length }}</dd>
+                </div>
+                <div>
+                    <dt>Pomiary</dt>
+                    <dd>{{ measurements.length }}</dd>
+                </div>
+                <div>
+                    <dt>Ostatni wynik</dt>
+                    <dd class="summary-date">{{ latestMeasurement ? formatDate(latestMeasurement.timestamp) : '—' }}</dd>
+                </div>
+            </dl>
+        </section>
+
+        <p v-if="error" class="notice notice-error" role="alert">{{ error }}</p>
+        <p v-if="message" class="notice notice-success" role="status">{{ message }}</p>
+
+        <section class="card filters screen-only" aria-labelledby="filters-title">
+            <div class="section-heading">
+                <div>
+                    <p class="eyebrow">Widok</p>
+                    <h2 id="filters-title">Filtry danych</h2>
+                </div>
+                <span v-if="loading" class="loading" role="status">Ładowanie…</span>
+            </div>
+            <form class="filter-form" @submit.prevent="loadMeasurements">
+                <fieldset class="series-picker">
+                    <legend>Widoczne serie</legend>
+                    <label v-for="item in series" :key="item.id" class="check-option">
+                        <input v-model="selectedSeries" type="checkbox" :value="item.id">
+                        <span class="series-symbol" :class="symbolClass(item.icon)" aria-hidden="true"></span>
+                        <span>{{ item.name }}</span>
+                    </label>
+                    <span v-if="!series.length" class="muted">Brak skonfigurowanych serii.</span>
+                </fieldset>
+                <div class="date-fields">
+                    <label>
+                        Od
+                        <input v-model="filters.from" type="datetime-local">
+                    </label>
+                    <label>
+                        Do
+                        <input v-model="filters.to" type="datetime-local">
+                    </label>
+                </div>
+                <div class="form-actions">
+                    <button class="button button-primary" type="submit" :disabled="loading">Zastosuj</button>
+                    <button class="button button-quiet" type="button" @click="resetFilters">Wyczyść</button>
+                </div>
+            </form>
+        </section>
+
+        <section class="card chart-card" aria-labelledby="chart-title">
+            <div class="section-heading">
+                <div>
+                    <p class="eyebrow">Przebieg</p>
+                    <h2 id="chart-title">Accuracy w czasie</h2>
+                </div>
+                <span class="muted">{{ selectedSeriesObjects.length }} z {{ series.length }} serii</span>
+            </div>
+            <div v-if="measurements.length" class="chart-wrap">
+                <canvas ref="chart" role="img" aria-label="Wykres wyników wybranych treningów w czasie"></canvas>
+            </div>
+            <div v-else class="empty-state">
+                <strong>Brak wyników dla tego widoku</strong>
+                <span>Zmień zakres czasu albo wybierz inną serię.</span>
+            </div>
+        </section>
+
+        <section class="card table-card" aria-labelledby="table-title">
+            <div class="section-heading">
+                <div>
+                    <p class="eyebrow">Dane</p>
+                    <h2 id="table-title">Tabela pomiarów</h2>
+                </div>
+                <span class="muted">Kliknij wynik, aby wyróżnić punkt</span>
+            </div>
+            <div class="table-scroll">
+                <table v-if="tableRows.length">
+                    <caption class="sr-only">Pomiary z osobną kolumną dla każdej serii</caption>
+                    <thead>
+                    <tr>
+                        <th scope="col">Czas</th>
+                        <th v-for="item in selectedSeriesObjects" :key="item.id" scope="col">
+                            <span class="table-series-label">
+                                <span class="series-symbol" :class="symbolClass(item.icon)" aria-hidden="true"></span>
+                                {{ item.name }}<span v-if="item.unit"> ({{ item.unit }})</span>
+                            </span>
+                        </th>
+                    </tr>
+                    </thead>
+                    <tbody>
+                    <tr v-for="row in tableRows" :key="row.timestamp">
+                        <th scope="row">{{ formatDate(row.timestamp) }}</th>
+                        <td v-for="item in selectedSeriesObjects" :key="item.id">
+                            <button
+                                v-if="row.values[item.id]"
+                                class="measurement-cell"
+                                :class="{ selected: selectedMeasurementId === row.values[item.id].id }"
+                                type="button"
+                                :aria-pressed="selectedMeasurementId === row.values[item.id].id"
+                                @click="selectMeasurement(row.values[item.id])"
+                            >{{ formatValue(row.values[item.id].value) }}</button>
+                            <span v-else aria-label="Brak pomiaru">—</span>
+                        </td>
+                    </tr>
+                    </tbody>
+                </table>
+            </div>
+        </section>
+    </main>
+
+    <div v-if="adminVisible" class="drawer-backdrop screen-only" @click.self="closeAdmin">
+        <aside class="drawer" role="dialog" aria-modal="true" aria-labelledby="admin-title">
+            <div class="drawer-heading">
+                <div>
+                    <p class="eyebrow">Konfiguracja</p>
+                    <h2 id="admin-title">{{ token ? 'Panel administratora' : 'Logowanie' }}</h2>
+                </div>
+                <button class="icon-button" type="button" aria-label="Zamknij panel" @click="closeAdmin">×</button>
+            </div>
+
+            <p v-if="error" class="notice notice-error" role="alert">{{ error }}</p>
+            <p v-if="message" class="notice notice-success" role="status">{{ message }}</p>
+
+            <form v-if="!token" class="stack-form login-form" @submit.prevent="login">
+                <label>
+                    Login
+                    <input v-model.trim="loginForm.username" type="text" autocomplete="username" required autofocus>
+                </label>
+                <label>
+                    Hasło
+                    <input v-model="loginForm.password" type="password" autocomplete="current-password" required>
+                </label>
+                <button class="button button-primary" type="submit" :disabled="adminLoading">Zaloguj</button>
+            </form>
+
+            <div v-else class="admin-content">
+                <div class="admin-toolbar">
+                    <span>Zalogowano jako <strong>{{ loginForm.username || 'admin' }}</strong></span>
+                    <button class="button button-quiet" type="button" @click="logout">Wyloguj</button>
+                </div>
+
+                <section class="admin-section" aria-labelledby="series-admin-title">
+                    <h3 id="series-admin-title">Serie</h3>
+                    <form class="stack-form" @submit.prevent="saveSeries">
+                        <label>
+                            Nazwa
+                            <input v-model.trim="seriesForm.name" type="text" maxlength="100" required>
+                        </label>
+                        <div class="split-fields">
+                            <label>
+                                Minimum
+                                <input v-model.number="seriesForm.minValue" type="number" step="any" required>
+                            </label>
+                            <label>
+                                Maksimum
+                                <input v-model.number="seriesForm.maxValue" type="number" step="any" required>
+                            </label>
+                        </div>
+                        <div class="split-fields">
+                            <label>
+                                Kolor
+                                <input v-model="seriesForm.color" type="color" required>
+                            </label>
+                            <label>
+                                Znacznik
+                                <select v-model="seriesForm.icon">
+                                    <option value="circle">Koło</option>
+                                    <option value="triangle">Trójkąt</option>
+                                    <option value="rectRounded">Kwadrat</option>
+                                    <option value="cross">Krzyżyk</option>
+                                </select>
+                            </label>
+                        </div>
+                        <label>
+                            Jednostka
+                            <input v-model.trim="seriesForm.unit" type="text" maxlength="20" placeholder="np. %">
+                        </label>
+                        <div class="form-actions">
+                            <button class="button button-primary" type="submit">{{ editingSeriesId ? 'Zapisz zmiany' : 'Dodaj serię' }}</button>
+                            <button v-if="editingSeriesId" class="button button-quiet" type="button" @click="resetSeriesForm">Anuluj</button>
+                        </div>
+                    </form>
+                    <ul class="admin-list">
+                        <li v-for="item in series" :key="item.id">
+                            <span class="series-symbol" :class="symbolClass(item.icon)" aria-hidden="true"></span>
+                            <span class="list-copy"><strong>{{ item.name }}</strong><small>{{ item.minValue }}–{{ item.maxValue }} {{ item.unit || '' }}</small></span>
+                            <button class="text-button" type="button" @click="editSeries(item)">Edytuj</button>
+                            <button class="text-button danger" type="button" @click="removeSeries(item)">Usuń</button>
+                        </li>
+                    </ul>
+                </section>
+
+                <section class="admin-section" aria-labelledby="sensor-admin-title">
+                    <h3 id="sensor-admin-title">Sensory</h3>
+                    <form class="stack-form" @submit.prevent="registerSensor">
+                        <label>
+                            Nazwa
+                            <input v-model.trim="sensorForm.name" type="text" maxlength="100" required>
+                        </label>
+                        <label>
+                            Seria
+                            <select v-model.number="sensorForm.seriesId" required>
+                                <option disabled value="">Wybierz serię</option>
+                                <option v-for="item in series" :key="item.id" :value="item.id">{{ item.name }}</option>
+                            </select>
+                        </label>
+                        <button class="button button-primary" type="submit">Zarejestruj sensor</button>
+                    </form>
+                    <div v-if="newApiKey" class="key-notice" role="status">
+                        <strong>Skopiuj klucz teraz — później nie będzie dostępny.</strong>
+                        <code>{{ newApiKey }}</code>
+                        <button class="button button-quiet" type="button" @click="copyApiKey">Kopiuj</button>
+                    </div>
+                    <ul class="admin-list">
+                        <li v-for="sensor in sensors" :key="sensor.id">
+                            <span class="status-dot" aria-hidden="true"></span>
+                            <span class="list-copy"><strong>{{ sensor.name }}</strong><small>{{ seriesName(sensor.seriesId) }} · ostatni wynik: {{ sensor.lastMeasurementAt ? formatDate(sensor.lastMeasurementAt) : 'brak' }}</small></span>
+                            <button class="text-button danger" type="button" @click="removeSensor(sensor)">Wyrejestruj</button>
+                        </li>
+                    </ul>
+                </section>
+
+                <section class="admin-section" aria-labelledby="password-title">
+                    <h3 id="password-title">Zmiana hasła</h3>
+                    <form class="stack-form" @submit.prevent="changePassword">
+                        <label>
+                            Obecne hasło
+                            <input v-model="passwordForm.currentPassword" type="password" autocomplete="current-password" required>
+                        </label>
+                        <label>
+                            Nowe hasło
+                            <input v-model="passwordForm.newPassword" type="password" autocomplete="new-password" minlength="8" required>
+                        </label>
+                        <button class="button button-primary" type="submit">Zmień hasło</button>
+                    </form>
+                </section>
+            </div>
+        </aside>
+    </div>
+</div>
+{% endraw %}
+</body>
+</html>
