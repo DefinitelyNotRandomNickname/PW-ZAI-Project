@@ -1,0 +1,120 @@
+from datetime import datetime, timedelta, timezone
+
+from .conftest import create_sensor, create_series
+
+
+def test_health_and_security_headers(client):
+    response = client.get("/api/health")
+    assert response.status_code == 200
+    assert response.get_json() == {"status": "ok"}
+    assert response.headers["X-Content-Type-Options"] == "nosniff"
+    assert client.get("/").headers["Content-Security-Policy"]
+
+
+def test_authentication_and_logout(client, token):
+    headers = {"Authorization": f"Bearer {token}"}
+    assert client.get("/api/sensors", headers=headers).status_code == 200
+    assert client.post("/api/auth/logout", headers=headers).status_code == 204
+    assert client.get("/api/sensors", headers=headers).status_code == 401
+
+
+def test_series_sensor_and_measurement_lifecycle(client, auth):
+    series = create_series(client, auth)
+    sensor = create_sensor(client, auth, series["id"])
+    timestamp = "2026-01-10T10:00:00Z"
+
+    created = client.post(
+        "/api/measurements",
+        json={"value": 81.4, "timestamp": timestamp},
+        headers={"X-API-Key": sensor["apiKey"]},
+    )
+    assert created.status_code == 201
+    assert created.headers["Location"].startswith("/api/measurements/")
+    assert created.get_json()["seriesId"] == series["id"]
+
+    listed = client.get(f"/api/measurements?series={series['id']}").get_json()
+    assert [item["value"] for item in listed] == [81.4]
+
+    conflict = client.put(
+        f"/api/series/{series['id']}",
+        json={"name": "Experiment", "minValue": 0, "maxValue": 50, "color": "#2463eb"},
+        headers=auth,
+    )
+    assert conflict.status_code == 409
+
+    assert client.delete(f"/api/sensors/{sensor['id']}", headers=auth).status_code == 204
+    assert client.post(
+        "/api/measurements", json={"value": 1}, headers={"X-API-Key": sensor["apiKey"]}
+    ).status_code == 401
+    assert client.get(created.headers["Location"]).status_code == 200
+
+    assert client.delete(f"/api/series/{series['id']}", headers=auth).status_code == 204
+    assert client.get(created.headers["Location"]).status_code == 404
+
+
+def test_filters_are_inclusive_and_sorted(client, auth):
+    series = create_series(client, auth)
+    sensor = create_sensor(client, auth, series["id"])
+    headers = {"X-API-Key": sensor["apiKey"]}
+    for timestamp, value in [
+        ("2026-01-10T12:00:00Z", 30),
+        ("2026-01-10T10:00:00Z", 10),
+        ("2026-01-10T11:00:00Z", 20),
+    ]:
+        assert client.post(
+            "/api/measurements", json={"value": value, "timestamp": timestamp}, headers=headers
+        ).status_code == 201
+
+    path = (
+        f"/api/measurements?series={series['id']}"
+        "&from=2026-01-10T10%3A00%3A00Z&to=2026-01-10T11%3A00%3A00Z"
+    )
+    assert [item["value"] for item in client.get(path).get_json()] == [10, 20]
+    descending = client.get(
+        f"/api/measurements?series={series['id']}&sort=-timestamp"
+    ).get_json()
+    assert [item["value"] for item in descending] == [30, 20, 10]
+
+
+def test_measurement_validation(client, auth):
+    series = create_series(client, auth, maxValue=10)
+    sensor = create_sensor(client, auth, series["id"])
+    headers = {"X-API-Key": sensor["apiKey"]}
+
+    assert client.post("/api/measurements", json={"value": 11}, headers=headers).status_code == 422
+    future = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
+    assert client.post(
+        "/api/measurements", json={"value": 5, "timestamp": future}, headers=headers
+    ).status_code == 422
+    assert client.post(
+        "/api/measurements", data="value=1", headers={**headers, "Content-Type": "text/plain"}
+    ).status_code == 415
+    assert client.get("/api/series", headers={"Accept": "application/xml"}).status_code == 406
+
+
+def test_password_change_requires_current_password(client, token):
+    headers = {"Authorization": f"Bearer {token}"}
+    denied = client.put(
+        "/api/auth/password",
+        json={"currentPassword": "wrong-password", "newPassword": "new-password"},
+        headers=headers,
+    )
+    assert denied.status_code == 403
+    assert client.put(
+        "/api/auth/password",
+        json={"currentPassword": "test-password", "newPassword": "new-password"},
+        headers=headers,
+    ).status_code == 204
+    assert client.post(
+        "/api/auth/login", json={"username": "admin", "password": "new-password"}
+    ).status_code == 200
+
+
+def test_sensor_key_is_only_returned_once(client, auth):
+    series = create_series(client, auth)
+    sensor = create_sensor(client, auth, series["id"])
+    listed = client.get("/api/sensors", headers=auth)
+    single = client.get(f"/api/sensors/{sensor['id']}", headers=auth)
+    assert sensor["apiKey"] not in listed.get_data(as_text=True)
+    assert sensor["apiKey"] not in single.get_data(as_text=True)
+    assert "apiKey" not in listed.get_data(as_text=True)
