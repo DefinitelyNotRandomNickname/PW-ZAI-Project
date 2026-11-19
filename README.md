@@ -65,6 +65,16 @@ Najważniejsze opcje:
 
 Generator kończy się kodem błędu i pokazuje komunikat z Problem Details, gdy API odrzuci wynik.
 
+## Czyszczenie danych
+
+Wszystkie serie wraz z przypisanymi sensorami i pomiarami można usunąć poleceniem:
+
+```powershell
+python -m flask --app mltracker clear-series
+```
+
+Konto administratora i jego tokeny pozostają bez zmian. W skryptach można pominąć interaktywne potwierdzenie, dodając `--yes`.
+
 ## Testy
 
 ```powershell

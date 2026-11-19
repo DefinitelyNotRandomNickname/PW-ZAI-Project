@@ -1,5 +1,7 @@
 from datetime import datetime, timedelta, timezone
 
+from mltracker.models import AccessToken, Admin, Measurement, Sensor, Series
+
 from .conftest import create_sensor, create_series
 
 
@@ -118,3 +120,24 @@ def test_sensor_key_is_only_returned_once(client, auth):
     assert sensor["apiKey"] not in listed.get_data(as_text=True)
     assert sensor["apiKey"] not in single.get_data(as_text=True)
     assert "apiKey" not in listed.get_data(as_text=True)
+
+
+def test_clear_series_command_keeps_admin_account(app, client, auth):
+    series = create_series(client, auth)
+    sensor = create_sensor(client, auth, series["id"])
+    assert client.post(
+        "/api/measurements",
+        json={"value": 75},
+        headers={"X-API-Key": sensor["apiKey"]},
+    ).status_code == 201
+
+    result = app.test_cli_runner().invoke(args=["clear-series", "--yes"])
+
+    assert result.exit_code == 0
+    assert "Deleted training data: series=1, sensors=1, measurements=1" in result.output
+    with app.app_context():
+        assert Series.query.count() == 0
+        assert Sensor.query.count() == 0
+        assert Measurement.query.count() == 0
+        assert Admin.query.count() == 1
+        assert AccessToken.query.count() == 1
