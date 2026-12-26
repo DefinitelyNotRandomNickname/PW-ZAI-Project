@@ -6,15 +6,17 @@ Backend korzysta z Flask, SQLAlchemy i SQLite. Interfejs to niewielkie SPA w Vue
 
 ## Uruchomienie lokalne
 
-Wymagany jest Python 3.11+.
+Wymagany jest Python 3.11+ (na Debianie/Ubuntu także pakiet `python3-venv`). Polecenia poniżej są dla Linuksa i macOS (bash); różnice dla Windows opisano na końcu sekcji.
 
-```powershell
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
 python -m pip install -e ".[dev]"
 ```
 
-Przed kolejnym krokiem ustaw własne `ADMIN_PASSWORD` w `.conf`, a następnie przygotuj bazę i konto:
+Skopiuj konfigurację poleceniem `cp .env.example .env` i ustaw w `.env` własne `ADMIN_PASSWORD` (plik `.env` nie trafia do repozytorium), a następnie przygotuj bazę i konto:
 
-```powershell
+```bash
 python -m flask --app mltracker db upgrade
 python -m flask --app mltracker create-admin
 python -m flask --app mltracker run --debug
@@ -22,12 +24,16 @@ python -m flask --app mltracker run --debug
 
 Aplikacja będzie dostępna pod `http://127.0.0.1:5000`. Konto administratora powstaje tylko po wykonaniu `create-admin`; aplikacja nie tworzy domyślnego hasła przy starcie.
 
+W każdym nowym terminalu trzeba ponownie aktywować środowisko (`source .venv/bin/activate`).
+
+Windows (PowerShell): środowisko tworzy `python -m venv .venv`, a aktywuje `.venv\Scripts\Activate.ps1`. Zmienne ustawia się przez `$env:NAZWA = "wartość"` zamiast `export NAZWA="wartość"`, a długie polecenia łamie znakiem `` ` `` zamiast `\`.
+
 ## Dane demonstracyjne
 
 W drugim terminalu, przy działającym serwerze:
 
-```powershell
-$env:ADMIN_PASSWORD = "hasło ustawione w .env"
+```bash
+export ADMIN_PASSWORD='hasło ustawione w .env'
 ml-tracker-seed --api-url http://127.0.0.1:5000
 ```
 
@@ -37,21 +43,21 @@ Skrypt loguje się do API, tworzy trzy serie treningowe i rejestruje dla nich se
 
 Klucz pojawia się tylko raz po rejestracji sensora w panelu administratora. Najwygodniej przekazać go zmienną środowiskową:
 
-```powershell
-$env:ML_TRACKER_API_KEY = "otrzymany-klucz"
-$env:ML_TRACKER_API_URL = "http://127.0.0.1:5000"
+```bash
+export ML_TRACKER_API_KEY='otrzymany-klucz'
+export ML_TRACKER_API_URL='http://127.0.0.1:5000'
 ```
 
 Dane historyczne, np. próbki co godzinę:
 
-```powershell
-ml-tracker-sensor --count 20 --mode sine --minimum 65 --maximum 95 `
+```bash
+ml-tracker-sensor --count 20 --mode sine --minimum 65 --maximum 95 \
   --start 2026-11-01T08:00:00Z --step 3600
 ```
 
 Bieżący pomiar co pięć sekund:
 
-```powershell
+```bash
 ml-tracker-sensor --count 100 --interval 5 --mode random --minimum 70 --maximum 95
 ```
 
@@ -69,7 +75,7 @@ Generator kończy się kodem błędu i pokazuje komunikat z Problem Details, gdy
 
 Wszystkie serie wraz z przypisanymi sensorami i pomiarami można usunąć poleceniem:
 
-```powershell
+```bash
 python -m flask --app mltracker clear-series
 ```
 
@@ -77,9 +83,9 @@ Konto administratora i jego tokeny pozostają bez zmian. W skryptach można pomi
 
 ## Testy
 
-```powershell
+```bash
 python -m pytest
-node zai-tests.mjs --app http://127.0.0.1:5000 --user admin --pass "twoje-hasło" --stage E1
+node zai-tests.mjs --app http://127.0.0.1:5000 --user admin --pass 'twoje-hasło' --stage E1
 ```
 
 Druga komenda wymaga Node.js 20+. Testy bezpieczeństwa wymagające HTTPS mają sens dopiero po wdrożeniu.

@@ -1,5 +1,7 @@
 from datetime import datetime, timedelta, timezone
 
+import pytest
+
 from mltracker.models import AccessToken, Admin, Measurement, Sensor, Series
 
 from .conftest import create_sensor, create_series
@@ -141,3 +143,39 @@ def test_clear_series_command_keeps_admin_account(app, client, auth):
         assert Measurement.query.count() == 0
         assert Admin.query.count() == 1
         assert AccessToken.query.count() == 1
+
+
+HUGE_ID = 10**30
+
+
+@pytest.mark.parametrize("resource", ["series", "sensors", "measurements"])
+def test_huge_identifiers_are_not_found(client, auth, resource):
+    response = client.get(f"/api/{resource}/{HUGE_ID}", headers=auth)
+    assert response.status_code == 404
+    assert response.content_type == "application/problem+json"
+
+
+def test_huge_series_references(client, auth):
+    listed = client.get(f"/api/measurements?series={HUGE_ID}")
+    assert listed.status_code == 200
+    assert listed.get_json() == []
+    assert client.post(
+        "/api/sensors", json={"name": "Sensor", "seriesId": HUGE_ID}, headers=auth
+    ).status_code == 422
+
+
+@pytest.mark.parametrize(
+    "body",
+    [{"value": 10**400}, {"value": 1, "timestamp": "0001-01-01T00:00:00+14:00"}],
+    ids=["value", "timestamp"],
+)
+def test_overflowing_measurements_are_rejected(client, auth, body):
+    series = create_series(client, auth)
+    sensor = create_sensor(client, auth, series["id"])
+    response = client.post("/api/measurements", json=body, headers={"X-API-Key": sensor["apiKey"]})
+    assert response.status_code == 400
+    assert client.get(f"/api/measurements?series={series['id']}").get_json() == []
+
+
+def test_overflowing_time_filter_is_rejected(client):
+    assert client.get("/api/measurements?from=0001-01-01T00:00:00%2B14:00").status_code == 400

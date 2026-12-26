@@ -15,6 +15,7 @@ from .models import AccessToken, Admin, Measurement, Sensor, Series
 
 
 api = Blueprint("api", __name__)
+MAX_DB_INTEGER = 2**63 - 1
 COLOR_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
 JSON_ENDPOINTS = {
     "api.login",
@@ -89,9 +90,15 @@ def required_string(data, field, max_length):
 
 def number_field(data, field):
     value = data.get(field)
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
         field_error(field, "must be a finite number")
-    return float(value)
+    try:
+        number = float(value)
+    except OverflowError:
+        number = math.inf
+    if not math.isfinite(number):
+        field_error(field, "must be a finite number")
+    return number
 
 
 def integer_field(data, field):
@@ -99,6 +106,13 @@ def integer_field(data, field):
     if isinstance(value, bool) or not isinstance(value, int):
         field_error(field, "must be an integer")
     return value
+
+
+def find_by_id(model, item_id):
+    # Larger integers do not fit in a database column, so such a row cannot exist.
+    if abs(item_id) > MAX_DB_INTEGER:
+        return None
+    return db.session.get(model, item_id)
 
 
 def parse_datetime(value, field="timestamp"):
@@ -115,7 +129,10 @@ def parse_datetime(value, field="timestamp"):
         ) from error
     if parsed.tzinfo is None:
         field_error(field, "must include a time zone")
-    return parsed.astimezone(timezone.utc).replace(tzinfo=None)
+    try:
+        return parsed.astimezone(timezone.utc).replace(tzinfo=None)
+    except OverflowError:
+        field_error(field, "is outside the supported date range")
 
 
 def isoformat(value):
@@ -291,7 +308,7 @@ def create_series():
 
 @api.get("/series/<int:series_id>")
 def get_series(series_id):
-    item = db.session.get(Series, series_id)
+    item = find_by_id(Series, series_id)
     if not item:
         raise APIError(404, "Not Found", "Series does not exist")
     return jsonify(series_json(item))
@@ -300,7 +317,7 @@ def get_series(series_id):
 @api.put("/series/<int:series_id>")
 @require_admin
 def update_series(series_id):
-    item = db.session.get(Series, series_id)
+    item = find_by_id(Series, series_id)
     if not item:
         raise APIError(404, "Not Found", "Series does not exist")
     values = parse_series_input(json_body())
@@ -317,7 +334,7 @@ def update_series(series_id):
 @api.delete("/series/<int:series_id>")
 @require_admin
 def delete_series(series_id):
-    item = db.session.get(Series, series_id)
+    item = find_by_id(Series, series_id)
     if not item:
         raise APIError(404, "Not Found", "Series does not exist")
     db.session.delete(item)
@@ -337,7 +354,7 @@ def create_sensor():
     data = json_body()
     name = required_string(data, "name", 100)
     series_id = integer_field(data, "seriesId")
-    series = db.session.get(Series, series_id)
+    series = find_by_id(Series, series_id)
     if not series:
         field_error("seriesId", "series does not exist", 422)
     raw_key = secrets.token_urlsafe(32)
@@ -355,7 +372,7 @@ def create_sensor():
 @api.get("/sensors/<int:sensor_id>")
 @require_admin
 def get_sensor(sensor_id):
-    item = db.session.get(Sensor, sensor_id)
+    item = find_by_id(Sensor, sensor_id)
     if not item:
         raise APIError(404, "Not Found", "Sensor does not exist")
     return jsonify(sensor_json(item))
@@ -364,7 +381,7 @@ def get_sensor(sensor_id):
 @api.delete("/sensors/<int:sensor_id>")
 @require_admin
 def delete_sensor(sensor_id):
-    item = db.session.get(Sensor, sensor_id)
+    item = find_by_id(Sensor, sensor_id)
     if not item:
         raise APIError(404, "Not Found", "Sensor does not exist")
     db.session.delete(item)
@@ -383,6 +400,7 @@ def list_measurements():
             raise APIError(400, "Bad Request", "series must contain comma-separated identifiers") from error
         if not series_ids:
             raise APIError(400, "Bad Request", "series must not be empty")
+        series_ids = [value for value in series_ids if abs(value) <= MAX_DB_INTEGER]
         query = query.filter(Measurement.series_id.in_(series_ids))
 
     if request.args.get("from"):
@@ -437,7 +455,7 @@ def create_measurement():
 
 @api.get("/measurements/<int:measurement_id>")
 def get_measurement(measurement_id):
-    item = db.session.get(Measurement, measurement_id)
+    item = find_by_id(Measurement, measurement_id)
     if not item:
         raise APIError(404, "Not Found", "Measurement does not exist")
     return jsonify(measurement_json(item))
